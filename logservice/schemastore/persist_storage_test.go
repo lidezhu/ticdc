@@ -236,6 +236,7 @@ func TestApplyDDLJobs(t *testing.T) {
 					buildDropSchemaJobForTest(100, 1030),
 					buildRecoverSchemaJobForTest(100, "test", []*model.TableInfo{
 						newEligibleTableInfoForTest(200, "t1"),
+						{ID: 400, Name: ast.NewCIStr("seq"), Sequence: &model.SequenceInfo{}},
 						newEligiblePartitionTableInfoForTest(300, "pt", []model.PartitionDefinition{{ID: 301}, {ID: 302}}),
 					}, 1040),
 				}
@@ -2763,6 +2764,37 @@ func TestApplyDDLJobs(t *testing.T) {
 			pStorage.close()
 		})
 	}
+}
+
+func TestRecoverSchemaSkipsSequence(t *testing.T) {
+	storage := newPersistentStorageForTest(t.TempDir(), nil)
+	t.Cleanup(func() { require.NoError(t, storage.close()) })
+
+	seq := &model.TableInfo{ID: 100, Name: ast.NewCIStr("seq"), Sequence: &model.SequenceInfo{}}
+	require.NoError(t, storage.handleDDLJob(buildRecoverSchemaJobForTest(1, "test", []*model.TableInfo{seq}, 10)))
+	require.NotContains(t, storage.tableMap, seq.ID)
+	require.NotNil(t, storage.databaseMap[1])
+	require.Empty(t, storage.databaseMap[1].Tables)
+	require.NotContains(t, storage.tablesDDLHistory, seq.ID)
+
+	require.NoError(t, storage.handleDDLJob(&model.Job{
+		Type:       model.ActionDropSequence,
+		SchemaID:   1,
+		TableID:    seq.ID,
+		BinlogInfo: &model.HistoryInfo{FinishedTS: 20},
+	}))
+	source := buildCreateTableJobForTest(1, 200, "seq", 30)
+	like := buildCreateTableJobForTest(1, 300, "dst", 40)
+	like.Query = "CREATE TABLE dst LIKE seq"
+	require.NoError(t, storage.handleDDLJob(source))
+	require.NoError(t, storage.handleDDLJob(like))
+
+	tableFilter := buildTableFilterByNameForTest("test", "*")
+	events, err := storage.fetchTableTriggerDDLEvents(tableFilter, nil, 30, 40, 1)
+	require.NoError(t, err)
+	require.Len(t, events, 1)
+	require.NotNil(t, events[0].BlockedTables)
+	require.ElementsMatch(t, []int64{common.DDLSpanTableID, source.TableID}, events[0].BlockedTables.TableIDs)
 }
 
 func TestPrepareRecoverSchemaJob(t *testing.T) {

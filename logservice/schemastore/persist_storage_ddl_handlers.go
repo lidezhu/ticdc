@@ -736,6 +736,10 @@ func buildPersistedDDLEventForRecoverSchema(args buildPersistedDDLEventFuncArgs)
 		if recoverTableInfo == nil || recoverTableInfo.TableInfo == nil {
 			return PersistedDDLEvent{}, cerror.ErrDDLEventError.GenWithStackByArgs()
 		}
+		// TiCDC ignores DROP SEQUENCE, so a recovered sequence would leave a stale name in the catalog.
+		if recoverTableInfo.TableInfo.IsSequence() {
+			continue
+		}
 		event.MultipleTableInfos = append(event.MultipleTableInfos, recoverTableInfo.TableInfo)
 	}
 	return event, nil
